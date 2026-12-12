@@ -17,6 +17,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var nowItem: NSMenuItem?
     private var showItem: NSMenuItem?
+    private var loginItem: NSMenuItem?
     private var timer: Timer?
 
     private var enabled = true
@@ -74,6 +75,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         server.start(port: config.port)
         nowPlaying.start()
+        LoginItem.configureOnFirstLaunch()
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -424,6 +426,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem(menu, "Open settings file", #selector(openSettings))
         addItem(menu, "Save screenshot to Desktop", #selector(saveScreenshot))
         menu.addItem(NSMenuItem.separator())
+        loginItem = addItem(menu, "Open at login", #selector(toggleLogin))
         addItem(menu, "About LyricWall", #selector(about))
         addItem(menu, "Quit LyricWall", #selector(quit))
 
@@ -449,6 +452,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if off != 0 { text += String(format: "  ·  timing %+.1f s", off) }
         nowItem?.title = text
         showItem?.state = enabled ? .on : .off
+        loginItem?.state = LoginItem.isEnabled ? .on : .off
     }
 
     @objc private func toggleShow() {
@@ -498,6 +502,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    to: desktop, baseName: "LyricWall \(f.string(from: Date()))") {
             NSWorkspace.shared.activateFileViewerSelecting([out.composite])
         }
+    }
+
+    @objc private func toggleLogin() {
+        LoginItem.setEnabled(!LoginItem.isEnabled)
     }
 
     @objc private func about() {

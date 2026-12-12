@@ -15,3 +15,5 @@ dist/
 publish.log
 docs/recordings/
 record.log
+.tap/
+brew.log

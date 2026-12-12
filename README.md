@@ -37,7 +37,13 @@ Play a song and LyricWall finds its time-synced lyrics. It writes them **straigh
 
 ## Install
 
-**One line** (downloads the latest release, installs it to `~/Applications` and starts it at login):
+**Homebrew:**
+
+```bash
+brew install --cask a6h15hek/tap/lyricwall
+```
+
+**Or with one line, without Homebrew** (downloads the latest release, installs it to `~/Applications` and starts it at login):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/a6h15hek/lyricwall/master/install.sh | bash
@@ -70,6 +76,7 @@ Look for **♪** in the menu bar.
 | Search lyrics again | retry the lyrics search for the current song |
 | Bigger / Smaller text | change the size of the lyrics |
 | Save screenshot to Desktop | save a PNG of your wallpaper with the lyrics on it |
+| Open at login | start LyricWall when you log in (on by default) |
 | Open settings file | edit all the options below |
 
 ### Settings

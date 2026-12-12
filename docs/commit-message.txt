@@ -1,15 +1,7 @@
-LyricWall 1.1: synced lyrics on the wallpaper, made for singing along
+LyricWall 1.2: Homebrew cask, open at login
 
-- Read what's playing from macOS Now Playing (mediaremote-adapter), so it
-  works with YouTube in Chrome, Spotify and Apple Music. No extension needed.
-- Move Chrome to the left third of an ultrawide with AppleScript. The lyrics
-  roll in the other two thirds and re-centre when Chrome moves away.
-- Teleprompter view: the current line is measured and centred, and lines
-  glide and resize with a critically damped spring.
-- Singer mode: each line lights up early, the next line stays readable, and
-  a karaoke fill sweeps across the line being sung.
-- Better lyric matching: real timestamps only, cleanup of messy YouTube
-  titles ("Full Video:", "Song | Movie | Cast", " I " separators),
-  per-song timing nudges.
-- App icon, About window, "Save screenshot to Desktop", one-line installer,
-  release packaging and demo recording scripts.
+- New: install with Homebrew: brew install --cask a6h15hek/tap/lyricwall
+- "Open at login" uses SMAppService (on by default for Homebrew installs, with a
+  menu toggle). setup.sh / install.sh installs keep their LaunchAgent.
+- Only one copy of LyricWall runs at a time.
+- Cask uses the declarative postflight_steps DSL (no deprecated postflight).
