@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "LyricWall Bridge",
+  "version": "1.0.0",
+  "description": "Tells the LyricWall Mac app which YouTube song is playing and where, so it can roll the lyrics on your wallpaper.",
+  "host_permissions": ["http://127.0.0.1:47321/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*", "https://music.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
