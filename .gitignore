@@ -17,3 +17,5 @@ docs/recordings/
 record.log
 .tap/
 brew.log
+.lists/
+lists.log

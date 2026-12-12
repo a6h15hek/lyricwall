@@ -53,6 +53,7 @@ if [[ $TEST == 1 ]]; then
   step "Testing: brew tap + audit"
   brew untap a6h15hek/tap >/dev/null 2>&1 || true
   brew tap a6h15hek/tap
+  git -C "$(brew --repo a6h15hek/tap)" pull -q --ff-only   # an existing tap is not refreshed by "brew tap"
   brew trust a6h15hek/tap || true
   brew style a6h15hek/tap/lyricwall || true
   brew audit --cask --online a6h15hek/tap/lyricwall || true

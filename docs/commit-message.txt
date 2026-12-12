@@ -1,7 +1,8 @@
-LyricWall 1.2: Homebrew cask, open at login
+Homebrew cask: sandbox-safe install steps; list submission script
 
-- New: install with Homebrew: brew install --cask a6h15hek/tap/lyricwall
-- "Open at login" uses SMAppService (on by default for Homebrew installs, with a
-  menu toggle). setup.sh / install.sh installs keep their LaunchAgent.
-- Only one copy of LyricWall runs at a time.
-- Cask uses the declarative postflight_steps DSL (no deprecated postflight).
+- Cask template: postflight_steps only clears the quarantine flag (the
+  Homebrew step sandbox can't launch apps); caveats say "open -a LyricWall".
+- scripts/publish-brew.sh: refresh the local tap before testing, trust it,
+  take the checksum from the uploaded zip.
+- scripts/submit-lists.sh: adds LyricWall to open-source-mac-os-apps as a
+  minimal, style-matched JSON entry.

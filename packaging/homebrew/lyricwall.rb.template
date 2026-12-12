@@ -20,8 +20,6 @@ cask "lyricwall" do
   postflight_steps do
     # Not notarised yet: clear the quarantine flag so it opens without a Gatekeeper prompt.
     run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/LyricWall.app"], must_succeed: false
-    # Start it now; on first launch it turns on "Open at login" itself.
-    run "/usr/bin/open", args: ["{{appdir}}/LyricWall.app"], must_succeed: false
   end
 
   uninstall launchctl: "com.a6h15hek.lyricwall",
@@ -34,7 +32,8 @@ cask "lyricwall" do
   ]
 
   caveats <<~EOS
-    LyricWall runs in the menu bar (♪) and opens at login (toggle it in the ♪ menu).
+    Start it once with:  open -a LyricWall
+    It then runs in the menu bar (♪) and opens at login (toggle it in the ♪ menu).
     Play a song on YouTube in Chrome, Spotify or Apple Music and the lyrics roll on your wallpaper.
     The first time, allow it to control Google Chrome so it can use the left third of an ultrawide.
   EOS
