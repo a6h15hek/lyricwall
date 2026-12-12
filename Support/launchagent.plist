@@ -17,9 +17,14 @@
     </dict>
     <key>ProcessType</key>
     <string>Interactive</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>LYRICWALL_STATUS_FILE</key>
+        <string>__STATUS__</string>
+    </dict>
     <key>StandardOutPath</key>
-    <string>/tmp/lyricwall.log</string>
+    <string>__LOG__</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/lyricwall.log</string>
+    <string>__LOG__</string>
 </dict>
 </plist>

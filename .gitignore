@@ -4,3 +4,14 @@ setup.log
 .DS_Store
 *.xcodeproj
 .swiftpm/
+vendor/
+status.json
+lyricwall.log
+docs/demo.png
+docs/demo-layer.png
+docs/demo.json
+snapshot.request
+dist/
+publish.log
+docs/recordings/
+record.log

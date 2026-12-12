@@ -13,13 +13,23 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>© 2026 Abhishek Yadav. MIT License.</string>
+    <key>CFBundleGetInfoString</key>
+    <string>LyricWall by Abhishek Yadav — github.com/a6h15hek/lyricwall</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.music</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>LyricWall moves the Chrome window playing YouTube to the left third of your ultrawide monitor.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

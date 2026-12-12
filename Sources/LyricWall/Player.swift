@@ -103,6 +103,11 @@ final class PlayerStore {
         tabs[t.tabId] = t
     }
 
+    /// True when the Chrome extension (positive tab ids) reported recently.
+    func hasExtensionTabs(within seconds: Double, now: Date) -> Bool {
+        tabs.values.contains { $0.tabId >= 0 && now.timeIntervalSince($0.receivedAt) < seconds }
+    }
+
     func remove(_ id: Int) {
         tabs.removeValue(forKey: id)
         if activeTabId == id { activeTabId = nil }
@@ -122,6 +127,7 @@ final class PlayerStore {
             return p
         }
         if let id = activeTabId, let t = tabs[id] { return t }
-        return nil
+        // Nothing has played yet since launch: use the most recent paused one (it fades out on its own).
+        return tabs.values.max(by: { $0.receivedAt < $1.receivedAt })
     }
 }

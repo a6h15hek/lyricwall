@@ -6,35 +6,33 @@ struct LyricLine {
     let text: String
 }
 
-struct DisplayLine: Identifiable, Equatable {
+struct LyricRowItem: Identifiable, Equatable {
     let id: Int
+    let index: Int
     let text: String
-    let distance: Int   // 0 = current line, -1 = previous, +1 = next …
 }
 
 struct LyricStyle: Equatable {
     var fontSize: CGFloat = 100
-    var otherScale: CGFloat = 0.5
+    var nearScale: CGFloat = 0.6          // size of the lines around the current one
     var weight: Font.Weight = .bold
     var design: Font.Design = .rounded
     var color: Color = .white
     var dim: Double = 0.45
     var shadow: Bool = true
-    var before: Int = 2
-    var after: Int = 2
+    var karaoke: Bool = true
 
     init() {}
 
     init(_ c: Config) {
         fontSize = CGFloat(max(12, c.fontSize))
-        otherScale = CGFloat(min(1, max(0.2, c.otherLineScale)))
+        nearScale = CGFloat(min(0.9, max(0.35, c.nextLineScale)))
         weight = LyricStyle.weight(c.fontWeight)
         design = LyricStyle.design(c.fontDesign)
         color = LyricStyle.color(hex: c.textColor)
         dim = min(1, max(0.05, c.dimOpacity))
         shadow = c.shadow
-        before = min(6, max(0, c.linesBefore))
-        after = min(6, max(0, c.linesAfter))
+        karaoke = c.karaokeFill
     }
 
     static func weight(_ s: String) -> Font.Weight {
@@ -73,24 +71,33 @@ struct LyricStyle: Equatable {
 }
 
 final class LyricsModel: ObservableObject {
-    @Published private(set) var display: [DisplayLine] = []
-    @Published private(set) var currentIndex: Int = Int.min
+    @Published private(set) var rows: [LyricRowItem] = []
+    @Published private(set) var currentIndex: Int = 0
+    @Published private(set) var serial = 0
     @Published private(set) var visible = false
     @Published private(set) var style = LyricStyle()
     @Published private(set) var statusText = ""
 
     private var lines: [LyricLine] = []
-    private var serial = 0
-    private var lastPosition: Double = 0
+
+    // Playback clock, read by the view on every frame (not published: no re-render at 10 Hz).
+    private var anchorPosition: Double = 0
+    private var anchorDate = Date()
+    private var playing = false
+    private var lead: Double = 0.6
+
+    /// The grow animation takes about a second; starting it this much earlier means the line
+    /// is already full size `leadTime` seconds before it is sung.
+    static let growTime = 0.45
 
     var hasLines: Bool { !lines.isEmpty }
+    var currentLineText: String { currentIndex < lines.count ? lines[currentIndex].text : "" }
+    var currentLineTime: Double { currentIndex < lines.count ? lines[currentIndex].time : 0 }
+    var lineCount: Int { lines.count }
 
     func apply(_ c: Config) {
         let s = LyricStyle(c)
-        if s != style {
-            style = s
-            rebuild()
-        }
+        if s != style { style = s }
     }
 
     func setVisible(_ v: Bool) {
@@ -114,7 +121,7 @@ final class LyricsModel: ObservableObject {
         if let plain = r.plain {
             let texts = plain.components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
+                .filter { !$0.isEmpty && !LyricsModel.isSectionLabel($0) }
             if !texts.isEmpty {
                 // No timestamps: spread the lines evenly over the song.
                 let d = duration > 0 ? duration : 240
@@ -132,21 +139,39 @@ final class LyricsModel: ObservableObject {
                  status: r.instrumental ? "instrumental" : "no lyrics found")
     }
 
-    func update(position: Double) {
-        lastPosition = position
-        let idx = index(for: position)
-        if idx != currentIndex {
-            currentIndex = idx
-            rebuild()
-        }
+    /// position: song time (with the user's offset). lead: how early a line becomes current,
+    /// so a singer can read it before it is sung.
+    func update(position: Double, playing: Bool, lead: Double) {
+        anchorPosition = position
+        anchorDate = Date()
+        self.playing = playing
+        self.lead = max(0, lead)
+        let idx = index(for: position + self.lead + LyricsModel.growTime)
+        if idx != currentIndex { currentIndex = idx }
+    }
+
+    func position(at date: Date) -> Double {
+        playing ? anchorPosition + date.timeIntervalSince(anchorDate) : anchorPosition
+    }
+
+    /// 0…1: how much of line i has been sung at this moment.
+    func progress(line i: Int, at date: Date) -> Double {
+        guard i >= 0, i < lines.count else { return 0 }
+        let start = lines[i].time
+        let end = i + 1 < lines.count ? lines[i + 1].time : start + 5
+        let p = (position(at: date) - start) / max(0.4, end - start)
+        return min(1, max(0, p))
     }
 
     private func setLines(_ ls: [LyricLine], status: String) {
         lines = ls
         serial += 1
         statusText = status
-        currentIndex = index(for: lastPosition)
-        rebuild()
+        currentIndex = index(for: anchorPosition + lead + LyricsModel.growTime)
+        rows = ls.enumerated().map { i, l in
+            LyricRowItem(id: serial * 100_000 + i, index: i,
+                         text: l.text.isEmpty ? "•  •  •" : l.text)
+        }
     }
 
     private func index(for p: Double) -> Int {
@@ -159,21 +184,11 @@ final class LyricsModel: ObservableObject {
         return ans
     }
 
-    private func rebuild() {
-        guard !lines.isEmpty else {
-            if !display.isEmpty { display = [] }
-            return
-        }
-        let idx = max(0, currentIndex)
-        var out: [DisplayLine] = []
-        for i in (idx - style.before)...(idx + style.after) {
-            var text = ""
-            if i >= 0 && i < lines.count {
-                text = lines[i].text.isEmpty ? "♪" : lines[i].text
-            }
-            out.append(DisplayLine(id: serial * 100_000 + i + 1_000, text: text, distance: i - idx))
-        }
-        if out != display { display = out }
+    func rowID(_ index: Int) -> Int { serial * 100_000 + index }
+
+    /// "[Chorus]", "[Verse 1]", "(Hook)" — structure markers, not lyrics.
+    static func isSectionLabel(_ s: String) -> Bool {
+        s.range(of: #"^[\[\(][^\]\)]{1,30}[\]\)]$"#, options: .regularExpression) != nil
     }
 
     static func parseLRC(_ s: String) -> [LyricLine] {
@@ -185,6 +200,7 @@ final class LyricsModel: ObservableObject {
             guard let last = matches.last else { continue }
             let text = ns.substring(from: last.range.location + last.range.length)
                 .trimmingCharacters(in: .whitespaces)
+            if isSectionLabel(text) { continue }
             for m in matches {
                 let mm = Double(ns.substring(with: m.range(at: 1))) ?? 0
                 let ss = Double(ns.substring(with: m.range(at: 2)).replacingOccurrences(of: ":", with: ".")) ?? 0
@@ -195,56 +211,200 @@ final class LyricsModel: ObservableObject {
     }
 }
 
-// MARK: - View
+// MARK: - Views
 
+/// Where each row's centre sits inside the column.
+struct RowCenterKey: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// Teleprompter: every line in one column. The column slides so the current line's measured
+/// centre sits in the middle of the area (no ScrollView: it ignores programmatic scrolling
+/// when user scrolling is off, and does not render in screenshots).
 struct LyricsView: View {
+    @ObservedObject var model: LyricsModel
+    @State private var centers: [Int: CGFloat] = [:]
+
+    /// Critically damped spring: slow, no bounce, and it blends smoothly when lines come quickly.
+    private let glide = Animation.spring(response: 1.1, dampingFraction: 1.0)
+
+    var body: some View {
+        GeometryReader { geo in
+            let s = model.style
+            let target = centers[model.currentIndex] ?? 0
+            VStack(spacing: s.fontSize * 0.34) {
+                ForEach(model.rows) { row in
+                    LyricRowView(row: row, current: model.currentIndex, model: model,
+                                 style: s, maxWidth: geo.size.width * 0.9)
+                        .background(
+                            GeometryReader { g in
+                                Color.clear.preference(
+                                    key: RowCenterKey.self,
+                                    value: [row.index: g.frame(in: .named("lyricColumn")).midY])
+                            })
+                }
+            }
+            .frame(width: geo.size.width)
+            .fixedSize(horizontal: false, vertical: true)
+            .coordinateSpace(name: "lyricColumn")
+            .onPreferenceChange(RowCenterKey.self) { value in centers = value }
+            .offset(y: geo.size.height / 2 - target)
+            .animation(glide, value: model.currentIndex)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .mask(
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.18),
+                    .init(color: .black, location: 0.82),
+                    .init(color: .clear, location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+            )
+            .overlay(alignment: .bottom) { StatusLine(model: model) }
+            .opacity(model.visible ? 1 : 0)
+            .animation(.easeInOut(duration: 0.6), value: model.visible)
+        }
+    }
+}
+
+/// Fixed slice around the current line (used for screenshots, where scroll views don't render).
+struct StaticLyricsView: View {
     @ObservedObject var model: LyricsModel
 
     var body: some View {
         GeometryReader { geo in
             let s = model.style
-            VStack(spacing: s.fontSize * 0.28) {
-                ForEach(model.display) { line in
-                    LineView(line: line, style: s, maxWidth: geo.size.width * 0.88)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .bottom).combined(with: .opacity),
-                            removal: .move(edge: .top).combined(with: .opacity)))
+            let lo = max(0, model.currentIndex - 3)
+            let hi = min(model.rows.count, model.currentIndex + 4)
+            VStack(spacing: s.fontSize * 0.34) {
+                ForEach(lo < hi ? Array(model.rows[lo..<hi]) : []) { row in
+                    LyricRowView(row: row, current: model.currentIndex, model: model,
+                                 style: s, maxWidth: geo.size.width * 0.9)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .overlay(alignment: .bottom) {
-                if !model.statusText.isEmpty {
-                    Text(model.statusText)
-                        .font(.system(size: max(14, s.fontSize * 0.16), weight: .medium, design: s.design))
-                        .foregroundColor(s.color.opacity(0.45))
-                        .shadow(color: .black.opacity(s.shadow ? 0.5 : 0), radius: 4)
-                        .padding(.bottom, 48)
-                }
-            }
-            .opacity(model.visible ? 1 : 0)
-            .animation(.easeInOut(duration: 0.6), value: model.visible)
-            .animation(.spring(response: 0.6, dampingFraction: 0.86), value: model.currentIndex)
+            .overlay(alignment: .bottom) { StatusLine(model: model) }
         }
     }
 }
 
-struct LineView: View {
-    let line: DisplayLine
+struct StatusLine: View {
+    @ObservedObject var model: LyricsModel
+    var body: some View {
+        let s = model.style
+        if !model.statusText.isEmpty {
+            Text(model.statusText)
+                .font(.system(size: max(14, s.fontSize * 0.16), weight: .medium, design: s.design))
+                .foregroundColor(s.color.opacity(0.45))
+                .shadow(color: .black.opacity(s.shadow ? 0.5 : 0), radius: 4)
+                .padding(.bottom, 48)
+        }
+    }
+}
+
+/// Reports a scaled height for its child so smaller rows really take less room,
+/// and animates that height together with the visual scale.
+struct ScaledHeightLayout: Layout {
+    var scale: CGFloat
+
+    var animatableData: CGFloat {
+        get { scale }
+        set { scale = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let v = subviews.first else { return .zero }
+        let size = v.sizeThatFits(proposal)
+        return CGSize(width: size.width, height: size.height * scale)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let v = subviews.first else { return }
+        let size = v.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        v.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center,
+                proposal: ProposedViewSize(width: bounds.width, height: size.height))
+    }
+}
+
+struct LyricRowView: View {
+    let row: LyricRowItem
+    let current: Int
+    let model: LyricsModel
     let style: LyricStyle
     let maxWidth: CGFloat
 
+    private var distance: Int { row.index - current }
+
+    /// One clear current line; the next one readable but obviously "coming up"; the rest faint.
+    private var fade: Double {
+        switch distance {
+        case 0: return 1
+        case 1: return 0.42
+        case 2: return 0.24
+        case 3...: return 0.14
+        case -1: return 0.2
+        case -2: return 0.12
+        default: return 0.07
+        }
+    }
+
+    private var scale: CGFloat {
+        switch abs(distance) {
+        case 0: return 1
+        case 1: return style.nearScale
+        default: return style.nearScale * 0.88
+        }
+    }
+
     var body: some View {
-        let isCurrent = line.distance == 0
-        let size = isCurrent ? style.fontSize : style.fontSize * style.otherScale
-        let fade = isCurrent ? 1.0 : max(0.1, style.dim - Double(abs(line.distance) - 1) * 0.15)
-        Text(line.text.isEmpty ? " " : line.text)
-            .font(.system(size: size, weight: isCurrent ? style.weight : .semibold, design: style.design))
-            .foregroundColor(style.color)
-            .opacity(fade)
+        let isCurrent = distance == 0
+        let text = Text(row.text)
+            .font(.system(size: style.fontSize, weight: style.weight, design: style.design))
+        ScaledHeightLayout(scale: scale) {
+            ZStack {
+                // Not yet sung: a step below the sung part (only on the current line).
+                text.foregroundColor(style.color)
+                    .opacity(isCurrent && style.karaoke ? 0.72 : 1)
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !(isCurrent && style.karaoke))) { ctx in
+                    text
+                        .foregroundColor(style.color)
+                        .mask(KaraokeMask(progress: isCurrent && style.karaoke
+                                          ? model.progress(line: row.index, at: ctx.date) : 0))
+                }
+            }
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .minimumScaleFactor(0.5)
             .frame(maxWidth: maxWidth)
-            .shadow(color: .black.opacity(style.shadow ? 0.55 : 0), radius: size * 0.08, x: 0, y: size * 0.02)
+            // A soft glow marks the line being sung; the others only get a light shadow for contrast.
+            .shadow(color: isCurrent ? style.color.opacity(0.35) : .clear, radius: style.fontSize * 0.18)
+            .shadow(color: .black.opacity(style.shadow ? (isCurrent ? 0.65 : 0.35) : 0),
+                    radius: style.fontSize * 0.07, x: 0, y: style.fontSize * 0.02)
+            .scaleEffect(scale)
+            .opacity(fade)
+        }
+        .animation(.spring(response: 1.05, dampingFraction: 1.0), value: distance)
+    }
+}
+
+/// Left-to-right soft-edged fill.
+struct KaraokeMask: View {
+    let progress: Double
+    var body: some View {
+        if progress <= 0 {
+            Color.clear
+        } else if progress >= 1 {
+            Color.black
+        } else {
+            let e = 0.05
+            LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: max(0, progress - e)),
+                .init(color: .clear, location: min(1, progress + e)),
+                .init(color: .clear, location: 1),
+            ], startPoint: .leading, endPoint: .trailing)
+        }
     }
 }

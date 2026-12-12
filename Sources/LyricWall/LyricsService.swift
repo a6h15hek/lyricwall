@@ -36,14 +36,25 @@ struct LrcRecord: Decodable {
     let plainLyrics: String?
     let syncedLyrics: String?
 
-    var hasSynced: Bool { !(syncedLyrics ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// Some LRCLIB uploads put plain text in the synced field; only real [mm:ss] timestamps count.
+    var hasSynced: Bool {
+        guard let s = syncedLyrics else { return false }
+        return s.range(of: #"\[\d{1,3}:\d{1,2}([.:]\d{1,3})?\]"#, options: .regularExpression) != nil
+    }
     var hasPlain: Bool { !(plainLyrics ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 /// Turns messy YouTube titles into something a lyrics search understands.
 enum TitleCleaner {
+    /// "Full Video: Raanjhan …" -> "Raanjhan …"
+    static func stripPrefix(_ s: String) -> String {
+        s.replacingOccurrences(
+            of: #"(?i)^\s*(official\s+)?(full\s+)?(music\s+)?(video|song|audio|lyrical|lyric\s+video|lyrics)\s*[:：\-–—]\s*"#,
+            with: "", options: .regularExpression)
+    }
+
     static func clean(_ s: String) -> String {
-        var t = s
+        var t = stripPrefix(s)
         // (Official Video), [4K], 【MV】, 「…」
         t = t.replacingOccurrences(of: #"[\(\[【「][^\)\]】」]*[\)\]】」]"#, with: " ", options: .regularExpression)
         // "Song | Movie | Actor" -> "Song"
@@ -58,6 +69,33 @@ enum TitleCleaner {
         t = t.replacingOccurrences(of: #"["“”]"#, with: "", options: .regularExpression)
         t = t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return t.trimmingCharacters(in: CharacterSet(charactersIn: " -–—:,.").union(.whitespacesAndNewlines))
+    }
+
+    /// Removes brackets and filler words but keeps every part of the title.
+    static func stripNoise(_ s: String) -> String {
+        var t = stripPrefix(s)
+        t = t.replacingOccurrences(of: #"[\(\[【「][^\)\]】」]*[\)\]】」]"#, with: " ", options: .regularExpression)
+        t = t.replacingOccurrences(
+            of: #"(?i)\b(official\s+)?(music\s+video|lyric(al)?\s+video|lyrics|video\s+song|full\s+video|full\s+song|audio\s+song|official\s+video|official\s+audio|visuali[sz]er|4k|hd)\b"#,
+            with: " ", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"["“”]"#, with: "", options: .regularExpression)
+        return t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    }
+
+    /// "Ishq I Amir Ameer | Faheem Abdullah | Rauhan Malik I Love Song 2024"
+    ///   -> ["Ishq", "Amir Ameer", "Faheem Abdullah", "Rauhan Malik"]
+    /// Many uploads separate parts with " | ", a capital " I ", " x " or " - "; the first part is usually the song.
+    static func segments(_ s: String) -> [String] {
+        let sep = "\u{1F}"
+        let marked = stripNoise(s).replacingOccurrences(
+            of: #"\s+([|｜/]|I|x|X|×|[-–—])\s+|,\s*"#, with: sep, options: .regularExpression)
+        return marked.components(separatedBy: sep)
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " -–—:.").union(.whitespacesAndNewlines)) }
+            .filter { seg in
+                guard !seg.isEmpty, seg.count <= 60 else { return false }
+                return seg.range(of: #"(?i)\b(song|songs|19\d\d|20\d\d|new|latest|hindi|punjabi|movie|film|feat|ft)\b"#,
+                                 options: .regularExpression) == nil
+            }
     }
 
     static func cleanChannel(_ s: String) -> String {
@@ -96,7 +134,7 @@ actor LyricsService {
         let dir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/LyricWall", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("lyrics-cache.json")
+        let url = dir.appendingPathComponent("lyrics-cache-v3.json")
         var loaded: [String: LyricsResult] = [:]
         if let data = try? Data(contentsOf: url),
            let c = try? JSONDecoder().decode([String: LyricsResult].self, from: data) {
@@ -113,8 +151,8 @@ actor LyricsService {
 
     func find(_ q: SongQuery) async -> LyricsResult {
         if let c = cache[q.cacheKey] {
-            // Found lyrics are kept; "not found" is retried after 6 hours.
-            if !c.notFound || Date().timeIntervalSince(c.fetchedAt) < 6 * 3600 { return c }
+            // Found lyrics are kept; "not found" is retried after 20 minutes.
+            if !c.notFound || Date().timeIntervalSince(c.fetchedAt) < 20 * 60 { return c }
         }
 
         var pool: [LrcRecord] = []
@@ -143,6 +181,7 @@ actor LyricsService {
         if Task.isCancelled { return .missing(instrumental: false) }
         let instrumental = pool.contains { ($0.instrumental ?? false) }
         let none = LyricsResult.missing(instrumental: instrumental)
+        NSLog("LyricWall: no lyrics for \(q.videoTitle) (\(pool.count) candidates seen)")
         store(none, q.cacheKey)
         return none
     }
@@ -167,8 +206,12 @@ actor LyricsService {
             add(p.0, p.1)
             add(p.1, p.0)
         }
+        let segs = TitleCleaner.segments(q.videoTitle.isEmpty ? q.title : q.videoTitle)
+        if segs.count >= 2 {
+            for other in segs.dropFirst().prefix(3) { add(other, segs[0]) }
+        }
         if !channel.isEmpty { add(channel, cleaned) }
-        return Array(out.prefix(3))
+        return Array(out.prefix(6))
     }
 
     static func freeQueries(_ q: SongQuery) -> [String] {
@@ -176,10 +219,16 @@ actor LyricsService {
         var qs: [String] = []
         if !cleaned.isEmpty { qs.append(cleaned) }
         let channel = TitleCleaner.cleanChannel(q.channel)
+        let segs = TitleCleaner.segments(q.videoTitle.isEmpty ? q.title : q.videoTitle)
+        if segs.count >= 2 {
+            for other in segs.dropFirst().prefix(2) { qs.append(segs[0] + " " + other) }
+        }
         if TitleCleaner.split(cleaned) == nil, !channel.isEmpty, !cleaned.isEmpty {
             qs.append(cleaned + " " + channel)
         }
-        return qs
+        if let first = segs.first { qs.append(first) }
+        var seen = Set<String>()
+        return qs.filter { seen.insert($0.lowercased()).inserted }
     }
 
     static func score(_ r: LrcRecord, _ q: SongQuery) -> Double? {
@@ -218,8 +267,14 @@ actor LyricsService {
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-            return try JSONDecoder().decode([LrcRecord].self, from: data)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else {
+                NSLog("LyricWall: lrclib \(params) -> HTTP \(code)")
+                return nil
+            }
+            let recs = try JSONDecoder().decode([LrcRecord].self, from: data)
+            NSLog("LyricWall: lrclib \(params) -> \(recs.count) results")
+            return recs
         } catch {
             NSLog("LyricWall: lrclib search failed: \(error.localizedDescription)")
             return nil
@@ -227,6 +282,7 @@ actor LyricsService {
     }
 
     private func remember(_ r: LrcRecord, _ q: SongQuery) -> LyricsResult {
+        NSLog("LyricWall: picked \(r.trackName ?? "?") by \(r.artistName ?? "?") (\(Int(r.duration ?? 0)) s, synced: \(r.hasSynced))")
         let res = LyricsResult(
             synced: r.hasSynced ? r.syncedLyrics : nil,
             plain: r.hasPlain ? r.plainLyrics : nil,

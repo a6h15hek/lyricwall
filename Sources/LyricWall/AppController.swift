@@ -8,6 +8,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let model = LyricsModel()
     private let server = StateServer()
     private let lyrics = LyricsService()
+    private let nowPlaying = NowPlayingSource()
+    private let chrome = ChromeBridge()
+    private var lastChromeRefresh = Date.distantPast
+    private static let nowPlayingTabId = -100
 
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
@@ -29,10 +33,38 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var config: Config { configStore.config }
 
+    // Per-song timing nudges from the menu, remembered across launches.
+    private var songOffsets: [String: Double] = [:]
+    private var songOffsetsURL: URL {
+        configStore.url.deletingLastPathComponent().appendingPathComponent("song-offsets.json")
+    }
+    private var currentSongOffset: Double { currentKey.flatMap { songOffsets[$0] } ?? 0 }
+
+    private func loadSongOffsets() {
+        if let data = try? Data(contentsOf: songOffsetsURL),
+           let d = try? JSONDecoder().decode([String: Double].self, from: data) { songOffsets = d }
+    }
+
+    private func saveSongOffsets() {
+        if let data = try? JSONEncoder().encode(songOffsets) { try? data.write(to: songOffsetsURL, options: .atomic) }
+    }
+
+    private func nudge(_ delta: Double?) {
+        guard let key = currentKey else { return }
+        if let delta {
+            songOffsets[key, default: 0] += delta
+            if abs(songOffsets[key] ?? 0) < 0.01 { songOffsets.removeValue(forKey: key) }
+        } else {
+            songOffsets.removeValue(forKey: key)
+        }
+        saveSongOffsets()
+    }
+
     // MARK: - launch
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.apply(config)
+        loadSongOffsets()
         screenSignature = currentScreenSignature()
         setupWindow()
         setupMenu()
@@ -41,6 +73,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.handle(method: method, path: path, json: json) ?? [:]
         }
         server.start(port: config.port)
+        nowPlaying.start()
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -104,6 +137,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "generation": generation,
             "lyrics": model.statusText,
             "offset": config.lyricsOffset,
+            "songOffset": currentSongOffset,
+            "line": ["index": model.currentIndex, "of": model.lineCount,
+                     "startsAt": model.currentLineTime, "text": model.currentLineText] as [String: Any],
         ]
         if let t = store.active() {
             s["title"] = t.displayTitle
@@ -115,6 +151,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if let lastStateAt { s["lastStateSecondsAgo"] = Date().timeIntervalSince(lastStateAt) }
+        s["nowPlayingHelper"] = nowPlaying.available
+        if let np = nowPlaying.info {
+            s["nowPlaying"] = ["app": np.bundleId, "title": np.title, "artist": np.artist,
+                               "playing": np.playing, "position": np.position(at: Date()), "duration": np.duration]
+        }
+        s["chromeWindows"] = chrome.windows.count
+        if let e = chrome.lastError { s["chromeError"] = e }
         if let w = window { s["lyricsFrame"] = [w.frame.minX, w.frame.minY, w.frame.width, w.frame.height].map { Double($0) } }
         s["screens"] = NSScreen.screens.map {
             "\(Int($0.frame.width))x\(Int($0.frame.height)) at \(Int($0.frame.minX)),\(Int($0.frame.minY))\(isUltrawide($0) ? " (ultrawide)" : "")"
@@ -150,7 +193,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastConfigCheck = now
             if configStore.reloadIfChanged() { model.apply(config) }
         }
+        feedNowPlaying(now)
         store.prune(now)
+        writeStatusFileIfNeeded(now)
 
         guard enabled, let tab = store.active() else {
             model.setVisible(false)
@@ -169,7 +214,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        model.update(position: tab.position(at: now) + config.lyricsOffset)
+        model.update(position: tab.position(at: now) + config.lyricsOffset + currentSongOffset,
+                     playing: !tab.paused, lead: config.leadTime)
 
         if tab.paused {
             if pausedSince == nil { pausedSince = now }
@@ -179,6 +225,80 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hide = pausedSince.map { now.timeIntervalSince($0) > config.hideAfterPausedSeconds } ?? false
         model.setVisible(!hide && model.hasLines)
         layout()
+    }
+
+    private var lastStatusWrite = Date.distantPast
+    private lazy var statusFile: URL? = {
+        guard let p = ProcessInfo.processInfo.environment["LYRICWALL_STATUS_FILE"], !p.isEmpty else { return nil }
+        return URL(fileURLWithPath: p)
+    }()
+
+    /// Debug aid: mirrors /status into a file when LYRICWALL_STATUS_FILE is set (setup.sh sets it).
+    private func writeStatusFileIfNeeded(_ now: Date) {
+        guard let statusFile, now.timeIntervalSince(lastStatusWrite) > 2 else { return }
+        lastStatusWrite = now
+        // A "snapshot.request" file next to the status file asks for a demo screenshot.
+        let dir = statusFile.deletingLastPathComponent()
+        let request = dir.appendingPathComponent("snapshot.request")
+        if FileManager.default.fileExists(atPath: request.path) {
+            try? FileManager.default.removeItem(at: request)
+            if let window, let screen = targetScreen() {
+                _ = Snapshot.save(model: model, lyricsFrame: window.frame, screen: screen,
+                                  to: dir.appendingPathComponent("docs"), baseName: "demo")
+            }
+        }
+        var s = statusJSON()
+        s["updatedAt"] = ISO8601DateFormatter().string(from: now)
+        if JSONSerialization.isValidJSONObject(s),
+           let data = try? JSONSerialization.data(withJSONObject: s, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: statusFile, options: .atomic)
+        }
+    }
+
+    /// Turns macOS Now Playing into a player state (used when the Chrome extension is not installed).
+    private func feedNowPlaying(_ now: Date) {
+        let id = AppController.nowPlayingTabId
+        if store.hasExtensionTabs(within: 3, now: now) {
+            store.remove(id)
+            return
+        }
+        guard let info = nowPlaying.info else {
+            store.remove(id)
+            return
+        }
+        let isChrome = info.bundleId.hasPrefix(ChromeBridge.bundleId)
+        if isChrome, now.timeIntervalSince(lastChromeRefresh) > 1.0 {
+            lastChromeRefresh = now
+            chrome.refresh()
+        }
+        var json: [String: Any] = [
+            "tabId": id,
+            "windowId": -1,
+            "site": isChrome ? "youtube" : "app",
+            "videoId": "",
+            "title": info.title,
+            "artist": info.artist,
+            "videoTitle": info.title,
+            "channel": info.artist,
+            "duration": info.duration,
+            "currentTime": info.position(at: now),
+            "paused": !info.playing,
+            "rate": 1.0,
+        ]
+        if isChrome, let w = chrome.playerWindow() {
+            json["windowId"] = w.id
+            json["window"] = [
+                "left": w.left, "top": w.top,
+                "width": w.right - w.left, "height": w.bottom - w.top,
+                "state": w.minimized ? "minimized" : "normal",
+            ] as [String: Any]
+        }
+        guard let tab = TabState(json: json, now: now) else { return }
+        store.update(tab)
+        if isChrome, let stored = store.tab(id), let snap = snapRect(for: stored),
+           let l = snap["left"], let t = snap["top"], let w = snap["width"], let h = snap["height"] {
+            chrome.move(windowId: stored.windowId, left: l, top: t, width: w, height: h)
+        }
     }
 
     private func loadLyrics(for tab: TabState, key: String) {
@@ -294,15 +414,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showItem = show
         addItem(menu, "Snap Chrome to the left third", #selector(snapNow))
         menu.addItem(NSMenuItem.separator())
-        addItem(menu, "Lyrics earlier (+0.5 s)", #selector(earlier))
-        addItem(menu, "Lyrics later (−0.5 s)", #selector(later))
-        addItem(menu, "Reset timing", #selector(resetTiming))
+        addItem(menu, "This song: lyrics earlier (+0.5 s)", #selector(earlier))
+        addItem(menu, "This song: lyrics later (−0.5 s)", #selector(later))
+        addItem(menu, "This song: reset timing", #selector(resetTiming))
         addItem(menu, "Search lyrics again", #selector(searchAgain))
         menu.addItem(NSMenuItem.separator())
         addItem(menu, "Bigger text", #selector(bigger))
         addItem(menu, "Smaller text", #selector(smaller))
         addItem(menu, "Open settings file", #selector(openSettings))
+        addItem(menu, "Save screenshot to Desktop", #selector(saveScreenshot))
         menu.addItem(NSMenuItem.separator())
+        addItem(menu, "About LyricWall", #selector(about))
         addItem(menu, "Quit LyricWall", #selector(quit))
 
         item.menu = menu
@@ -323,7 +445,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             text = (t.paused ? "⏸ " : "▶︎ ") + t.displayTitle
             if !model.statusText.isEmpty { text += "  ·  " + model.statusText }
         }
-        if config.lyricsOffset != 0 { text += String(format: "  ·  offset %+.1f s", config.lyricsOffset) }
+        let off = config.lyricsOffset + currentSongOffset
+        if off != 0 { text += String(format: "  ·  timing %+.1f s", off) }
         nowItem?.title = text
         showItem?.state = enabled ? .on : .off
     }
@@ -339,9 +462,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         generation += 1
     }
 
-    @objc private func earlier() { configStore.update { $0.lyricsOffset += 0.5 } }
-    @objc private func later() { configStore.update { $0.lyricsOffset -= 0.5 } }
-    @objc private func resetTiming() { configStore.update { $0.lyricsOffset = 0 } }
+    @objc private func earlier() { nudge(0.5) }
+    @objc private func later() { nudge(-0.5) }
+    @objc private func resetTiming() { nudge(nil) }
 
     @objc private func searchAgain() {
         guard let key = currentKey else { return }
@@ -364,6 +487,35 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() {
         NSWorkspace.shared.open(configStore.url)
+    }
+
+    @objc private func saveScreenshot() {
+        guard let window, let screen = targetScreen() else { return }
+        let desktop = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        if let out = Snapshot.save(model: model, lyricsFrame: window.frame, screen: screen,
+                                   to: desktop, baseName: "LyricWall \(f.string(from: Date()))") {
+            NSWorkspace.shared.activateFileViewerSelecting([out.composite])
+        }
+    }
+
+    @objc private func about() {
+        let credits = NSMutableAttributedString(
+            string: "Synced lyrics for whatever you play, rolling on your wallpaper.\nMade by Abhishek Yadav\n",
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])
+        credits.append(NSAttributedString(
+            string: "github.com/a6h15hek/lyricwall",
+            attributes: [.font: NSFont.systemFont(ofSize: 11),
+                         .link: URL(string: "https://github.com/a6h15hek/lyricwall")!]))
+        credits.append(NSAttributedString(
+            string: "\nLyrics from LRCLIB · Now Playing via mediaremote-adapter",
+            attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor]))
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "LyricWall",
+            .credits: credits,
+        ])
     }
 
     @objc private func quit() {

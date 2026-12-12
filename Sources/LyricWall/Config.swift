@@ -5,7 +5,11 @@ import Foundation
 struct Config: Codable {
     var port: Int = 47321
     var fontSize: Double = 100              // current line, in points
-    var otherLineScale: Double = 0.5        // size of the lines around it
+    var otherLineScale: Double = 0.5        // (unused since 1.1, kept so old files still load)
+    var nearLineScale: Double = 0.8         // (unused since 1.1.1)
+    var nextLineScale: Double = 0.6         // size of the lines around the current one
+    var leadTime: Double = 0.6              // seconds a line lights up before it is sung
+    var karaokeFill: Bool = true            // fill the current line as it is sung
     var fontWeight: String = "bold"         // ultraLight … black
     var fontDesign: String = "rounded"      // default, rounded, serif, monospaced
     var textColor: String = "#FFFFFF"
@@ -29,6 +33,10 @@ struct Config: Codable {
         port = try c.decodeIfPresent(Int.self, forKey: .port) ?? d.port
         fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? d.fontSize
         otherLineScale = try c.decodeIfPresent(Double.self, forKey: .otherLineScale) ?? d.otherLineScale
+        nearLineScale = try c.decodeIfPresent(Double.self, forKey: .nearLineScale) ?? d.nearLineScale
+        nextLineScale = try c.decodeIfPresent(Double.self, forKey: .nextLineScale) ?? d.nextLineScale
+        leadTime = try c.decodeIfPresent(Double.self, forKey: .leadTime) ?? d.leadTime
+        karaokeFill = try c.decodeIfPresent(Bool.self, forKey: .karaokeFill) ?? d.karaokeFill
         fontWeight = try c.decodeIfPresent(String.self, forKey: .fontWeight) ?? d.fontWeight
         fontDesign = try c.decodeIfPresent(String.self, forKey: .fontDesign) ?? d.fontDesign
         textColor = try c.decodeIfPresent(String.self, forKey: .textColor) ?? d.textColor

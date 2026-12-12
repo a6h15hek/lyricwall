@@ -112,7 +112,8 @@ final class StateServer {
         let path = req.path
         Task { @MainActor [weak self] in
             guard let self else { conn.cancel(); return }
-            let reply = self.onRequest?(method, path, json) ?? [:]
+            var reply = self.onRequest?(method, path, json) ?? [:]
+            if !JSONSerialization.isValidJSONObject(reply) { reply = ["ok": false, "error": "invalid json"] }
             let data = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
             self.send(conn, status: 200, body: data)
         }
